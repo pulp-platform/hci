@@ -65,6 +65,8 @@
  *   +-----------------------+-------------+--------------------------------------------------------------------------------------------------------------------------+
  *   | *DIM_ENABLE_1H*       | 4'b0011     | Bit-mask selecting how many address-generator dimensions are enabled (see **hwpe_stream_addressgen_v4**).                |
  *   +-----------------------+-------------+--------------------------------------------------------------------------------------------------------------------------+
+ *   | *OVERLAP_DEPTH*       | 1           | Jobs in flight. 1: one job at a time. > 1: a new job may start once the current one's addresses are all generated.       |
+ *   +-----------------------+-------------+--------------------------------------------------------------------------------------------------------------------------+
  *
  * .. tabularcolumns:: |l|l|J|
  * .. _hci_core_source_ctrl:
@@ -92,6 +94,9 @@
  *   | *addressgen_flags*   | `flags_addressgen_v4_t`| Address generator flags (see **hwpe_stream_addressgen_v4**).                                  |
  *   +----------------------+------------------------+-----------------------------------------------------------------------------------------------+
  *
+ * Up to `OVERLAP_DEPTH` jobs can be in flight: a new job is accepted once all addresses of the current one have been
+ * generated, and `done` pulses once per job, in order. With `OVERLAP_DEPTH` > 1, `tot_len` must be > 0.
+ *
  */
 
 `include "hci_helpers.svh"
@@ -112,6 +117,7 @@ module hci_core_source
   localparam int unsigned BANK_DATA_WIDTH     = ELEMENT_WIDTH * ELEMENTS_PER_BANK,
   localparam int unsigned ADDR_OFFSET         = ELEMENTS_PER_BANK == 1 ? 1 : $clog2(ELEMENTS_PER_BANK),
   parameter bit [3:0] DIM_ENABLE_1H           = 4'b0011, // Number of dimensions enabled in the address generator
+  parameter int unsigned OVERLAP_DEPTH        = 1, // 1: one job at a time; > 1: jobs in flight
   parameter hci_size_parameter_t `HCI_SIZE_PARAM(tcdm) = '0
 )
 (
@@ -137,6 +143,9 @@ module hci_core_source
   flags_fifo_t addr_fifo_flags;
 
   logic done;
+  logic len_full, len_pop;
+  logic start_room, start_job, issued_clr;
+  hci_streamer_state_t issued_ns;
   logic address_gen_en;
   logic address_gen_clr;
 
@@ -337,6 +346,42 @@ module hci_core_source
       stream_data_q <= tcdm.r_data;
   end
 
+  if(OVERLAP_DEPTH > 1) begin : len_fifo_gen
+    // lengths of the jobs in flight, oldest first
+    logic [TRANS_CNT-1:0] len_head;
+    logic                 len_empty, len_push;
+
+    fifo_v3 #(
+      .DATA_WIDTH ( TRANS_CNT     ),
+      .DEPTH      ( OVERLAP_DEPTH )
+    ) i_len_fifo (
+      .clk_i      ( clk_i                                         ),
+      .rst_ni     ( rst_ni                                        ),
+      .flush_i    ( clear_i                                       ),
+      .testmode_i ( test_mode_i                                   ),
+      .full_o     ( len_full                                      ),
+      .empty_o    ( len_empty                                     ),
+      .usage_o    (                                               ),
+      .data_i     ( ctrl_i.addressgen_ctrl.tot_len[TRANS_CNT-1:0] ),
+      .push_i     ( len_push                                      ),
+      .data_o     ( len_head                                      ),
+      .pop_i      ( len_pop                                       )
+    );
+
+    assign len_push = enable_i & ctrl_i.req_start & flags_o.ready_start;
+    assign len_pop  = enable_i & ~len_empty & (stream_cnt_q == len_head);
+  end
+  else begin : no_len_fifo_gen
+    assign len_full = 1'b0;
+    assign len_pop  = 1'b0;
+  end
+
+  // with overlap, a job's address generation ends in DRAIN, where the next job can start
+  assign start_room = (OVERLAP_DEPTH > 1) ? (~len_full & ~addr_fifo_flags.full) : 1'b1;
+  assign start_job  = ctrl_i.req_start & start_room;
+  assign issued_ns  = (OVERLAP_DEPTH > 1) ? STREAMER_DRAIN : STREAMER_DONE;
+  assign issued_clr = clear_i | (OVERLAP_DEPTH > 1);
+
   always_ff @(posedge clk_i, negedge rst_ni)
   begin : fsm_seq
     if(rst_ni == 1'b0) begin
@@ -353,16 +398,16 @@ module hci_core_source
   always_comb
   begin : fsm_comb
     ns                  = cs;
-    done                = 1'b0;
+    done                = len_pop;
     flags_o.ready_start = 1'b0;
-    flags_o.done        = 1'b0;
+    flags_o.done        = len_pop;
     address_gen_en      = 1'b0;
     address_gen_clr     = clear_i;
     stream_cnt_clr      = 1'b0;
     case(cs)
       STREAMER_IDLE : begin
-        flags_o.ready_start = 1'b1;
-        if(ctrl_i.req_start) begin
+        flags_o.ready_start = start_room;
+        if(start_job) begin
           ns = STREAMER_WORKING;
           address_gen_en = 1'b1;
         end
@@ -370,7 +415,8 @@ module hci_core_source
       STREAMER_WORKING : begin
         address_gen_en = 1'b1;
         if(flags_o.addressgen_flags.done) begin
-          ns = STREAMER_DONE;
+          ns = issued_ns;
+          address_gen_clr = issued_clr;
         end
       end
       STREAMER_DONE : begin
@@ -384,6 +430,16 @@ module hci_core_source
           stream_cnt_clr = 1'b1;
         end
       end
+      STREAMER_DRAIN : begin
+        flags_o.ready_start = start_room;
+        if(start_job) begin
+          ns = STREAMER_WORKING;
+          address_gen_en = 1'b1;
+        end
+        else if(addr_fifo_flags.empty) begin
+          ns = STREAMER_IDLE;
+        end
+      end
     endcase
   end
 
@@ -395,6 +451,8 @@ module hci_core_source
       stream_cnt_q <= '0;
     else if(clear_i | stream_cnt_clr)
       stream_cnt_q <= '0;
+    else if(len_pop)
+      stream_cnt_q <= TRANS_CNT'(stream_cnt_en);
     else if(enable_i & stream_cnt_en)
       stream_cnt_q <= stream_cnt_d;
   end

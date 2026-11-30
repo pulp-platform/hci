@@ -79,7 +79,7 @@ package hci_package;
   } hci_streamer_v2_flags_t;
 
   typedef enum {
-    STREAMER_IDLE, STREAMER_PRESAMPLE ,STREAMER_WORKING, STREAMER_DONE
+    STREAMER_IDLE, STREAMER_PRESAMPLE ,STREAMER_WORKING, STREAMER_DONE, STREAMER_DRAIN
   } hci_streamer_state_t;
 
   typedef enum {
