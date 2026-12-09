@@ -140,6 +140,7 @@ module hci_core_source
 
   hci_streamer_state_t cs, ns;
   flags_fifo_t addr_fifo_flags;
+  flags_fifo_t addr_mis_fifo_flags;
 
   logic done;
   logic address_gen_en;
@@ -291,6 +292,9 @@ module hci_core_source
   assign addr_misaligned_pop.ready  = (tcdm.r_valid | stream_valid_q) & stream.ready;
   assign addr_misaligned_q = addr_misaligned_pop.data[ADDR_OFFSET-1:0];
 
+  // Each granted load holds an entry until the stream takes its data: empty means no read in flight.
+  assign flags_o.no_valid_transfers = addr_mis_fifo_flags.empty;
+
   hwpe_stream_fifo #(
     .DATA_WIDTH ( ADDR_OFFSET_BYTE), // only [1:0] significant
     .FIFO_DEPTH ( ADDR_MIS_DEPTH )
@@ -298,7 +302,7 @@ module hci_core_source
     .clk_i   ( clk_i                ),
     .rst_ni  ( rst_ni               ),
     .clear_i ( clear_i              ),
-    .flags_o (                      ),
+    .flags_o ( addr_mis_fifo_flags  ),
     .push_i  ( addr_misaligned_push ),
     .pop_o   ( addr_misaligned_pop  )
   );
