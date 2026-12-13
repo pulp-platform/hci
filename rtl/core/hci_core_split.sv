@@ -69,7 +69,8 @@ module hci_core_split
     UW:  DEFAULT_UW,
     IW:  DEFAULT_IW,
     EW:  DEFAULT_EW,
-    EHW: DEFAULT_EHW
+    EHW: DEFAULT_EHW,
+    FD:  DEFAULT_FD
   };
   `HCI_INTF_ARRAY(tcdm, clk_i, 0:NB_OUT_CHAN-1);
   
